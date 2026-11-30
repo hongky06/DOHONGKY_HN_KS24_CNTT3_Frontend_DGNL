@@ -1,44 +1,75 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import api from './api/axiosClient.js';
 import ProductForm from './components/ProductForm.jsx';
 import ProductTable from './components/ProductTable.jsx';
+import useProductSearch from './hooks/useProductSearch.js';
 
 function ProductList({ toast, setToast }) {
-  const [products, setProducts] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [reloadNumber, setReloadNumber] = useState(0);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [categories, setCategories] = useState([]);
   const [productToDelete, setProductToDelete] = useState(null);
   const [deleteError, setDeleteError] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
+  const [reloadNumber, setReloadNumber] = useState(0);
 
-  // Tải lại danh sách khi mở trang hoặc khi bấm nút thử lại.
+  const rawPage = Number(searchParams.get('page') || 1);
+  const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const q = searchParams.get('q') || '';
+  const category = searchParams.get('category') || '';
+  const status = searchParams.get('status') || '';
+
+  const searchResult = useProductSearch({
+    q: q.trim(),
+    category,
+    status,
+    page,
+    limit: 8,
+    reload: reloadNumber,
+  });
+  const products = searchResult.data;
+  const isLoading = searchResult.loading;
+  const errorMessage = searchResult.error || '';
+  const totalPages = Math.max(1, Math.ceil(searchResult.total / 8));
+
   useEffect(() => {
-    async function loadProducts() {
-      setIsLoading(true);
-      setErrorMessage('');
+    let active = true;
+    api.get('/categories')
+      .then(function (response) {
+        if (active) setCategories(response.data);
+      })
+      .catch(function () {});
+    return function () { active = false; };
+  }, []);
 
-      try {
-        const response = await api.get('/products', {
-          params: { page: 1, limit: 8 },
-        });
-        setProducts(response.data.data);
-      } catch (error) {
-        if (error.response && error.response.data && error.response.data.message) {
-          setErrorMessage(error.response.data.message);
-        } else if (error.message) {
-          setErrorMessage(error.message);
-        } else {
-          setErrorMessage('Không thể tải danh sách sản phẩm.');
-        }
-      } finally {
-        setIsLoading(false);
-      }
+  useEffect(() => {
+    if (searchResult.total === 0) return;
+    if (page > totalPages) {
+      setSearchParams(function (params) {
+        params.set('page', String(totalPages));
+        return params;
+      });
     }
+  }, [page, searchResult.total, totalPages, setSearchParams]);
 
-    loadProducts();
-  }, [reloadNumber]);
+  useEffect(() => {
+    if (rawPage < 1 || !Number.isInteger(rawPage)) {
+      setSearchParams(function (params) {
+        params.set('page', '1');
+        return params;
+      });
+    }
+  }, [rawPage, setSearchParams]);
+
+  function updateUrl(name, value, resetPage) {
+    setSearchParams(function (params) {
+      if (value) params.set(name, value);
+      else params.delete(name);
+      if (resetPage) params.set('page', '1');
+      else if (!params.get('page')) params.set('page', '1');
+      return params;
+    });
+  }
 
   // Tự ẩn thông báo sau một lúc.
   useEffect(() => {
@@ -61,14 +92,9 @@ function ProductList({ toast, setToast }) {
 
     try {
       await api.delete('/products/' + productToDelete.id);
-
-      const remainingProducts = products.filter(function (product) {
-        return product.id !== productToDelete.id;
-      });
-
-      setProducts(remainingProducts);
       setProductToDelete(null);
       setToast('Đã xoá sản phẩm');
+      setReloadNumber(function (value) { return value + 1; });
     } catch (error) {
       if (error.response && error.response.data && error.response.data.message) {
         setDeleteError(error.response.data.message);
@@ -96,8 +122,7 @@ function ProductList({ toast, setToast }) {
       <main className="page">
         <div className="page-heading">
           <div>
-            <p className="eyebrow">QUẢN LÝ KHO SÁCH</p>
-            <h1>Danh sách sản phẩm</h1>
+            <h1>Sản phẩm</h1>
           </div>
 
           <Link className="button button-primary" data-testid="add-button" to="/products/new">
@@ -106,6 +131,44 @@ function ProductList({ toast, setToast }) {
         </div>
 
         {toast !== '' && <div className="toast" role="status">{toast}</div>}
+
+        <div className="search-filter-bar">
+          <input
+            className="search-input"
+            data-testid="search-input"
+            type="search"
+            placeholder="Tìm theo tên hoặc SKU"
+            value={q}
+            onChange={function (event) {
+              updateUrl('q', event.target.value.trim(), true);
+            }}
+          />
+          <select
+            className="category-filter"
+            data-testid="category-filter"
+            value={category}
+            onChange={function (event) {
+              updateUrl('category', event.target.value, true);
+            }}
+          >
+            <option value="">Tất cả</option>
+            {categories.map(function (item) {
+              return <option key={item.id} value={item.id}>{item.name}</option>;
+            })}
+          </select>
+          <select
+            className="status-filter"
+            data-testid="status-filter"
+            value={status}
+            onChange={function (event) {
+              updateUrl('status', event.target.value, true);
+            }}
+          >
+            <option value="">Tất cả</option>
+            <option value="active">Đang phát hành</option>
+            <option value="inactive">Ngừng phát hành</option>
+          </select>
+        </div>
 
         {isLoading && (
           <div className="state-message" data-testid="loading">
@@ -120,7 +183,7 @@ function ProductList({ toast, setToast }) {
               className="button button-secondary"
               data-testid="retry-button"
               onClick={function () {
-                setReloadNumber(reloadNumber + 1);
+                setReloadNumber(function (value) { return value + 1; });
               }}
             >
               Thử lại
@@ -136,6 +199,34 @@ function ProductList({ toast, setToast }) {
 
         {!isLoading && errorMessage === '' && products.length > 0 && (
           <ProductTable products={products} onDelete={setProductToDelete} />
+        )}
+
+        {!isLoading && errorMessage === '' && searchResult.total > 0 && (
+          <div className="pagination" data-testid="pagination">
+            <button
+              className="button button-secondary"
+              data-testid="page-prev"
+              type="button"
+              disabled={page <= 1}
+              onClick={function () {
+                updateUrl('page', String(page - 1), false);
+              }}
+            >
+              Trước
+            </button>
+            <span className="page-current" data-testid="page-current">{page} / {totalPages}</span>
+            <button
+              className="button button-secondary"
+              data-testid="page-next"
+              type="button"
+              disabled={page >= totalPages}
+              onClick={function () {
+                updateUrl('page', String(page + 1), false);
+              }}
+            >
+              Sau
+            </button>
+          </div>
         )}
       </main>
 
